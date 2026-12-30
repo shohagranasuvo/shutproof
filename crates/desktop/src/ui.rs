@@ -304,22 +304,24 @@ fn picture(ui: &mut Ui, p: &Palette, awake: bool) {
     let t = ui.ctx().animate_bool_with_time_and_easing(
         Id::unique("picture"),
         awake,
-        0.32,
+        0.4,
         egui::emath::easing::cubic_out,
     );
+    // One leaves before the other arrives, so they never overlap.
+    let (bars, asleep) = ((2.0 * t - 1.0).max(0.0), (1.0 - 2.0 * t).max(0.0));
     let painter = ui.painter();
     let mid = rect.center().x;
     for (i, height) in [16.0, 32.0, 44.0, 26.0, 12.0].into_iter().enumerate() {
-        let h = height * t;
+        let h = height * bars;
         if h >= 8.0 {
             let x = mid + 16.0 * (i as f32 - 2.0);
             let bar =
                 Rect::from_min_max(pos2(x - 4.0, rect.top() + 62.0 - h), pos2(x + 4.0, rect.top() + 62.0));
-            painter.rect_filled(bar, 4.0, p.accent.gamma_multiply(t));
+            painter.rect_filled(bar, 4.0, p.accent.gamma_multiply(bars));
         }
     }
-    if t < 0.99 {
-        let color = p.window.lerp_to_gamma(p.dim, 0.7 * (1.0 - t));
+    if asleep > 0.0 {
+        let color = p.dim.gamma_multiply(0.7 * asleep);
         painter.add(egui::Shape::mesh(moon(pos2(mid + 9.0, rect.top() + 38.0), 20.0, color)));
     }
     let bar = |x: f32, y: f32, h: f32| {

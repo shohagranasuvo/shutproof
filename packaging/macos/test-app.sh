@@ -16,8 +16,8 @@ check "universal app" "$(lipo -archs "$exe")" "x86_64 arm64"
 "$exe" --self-test
 check "self-test leaves sleep alone" "$(disabled)" 0
 
-open -a Shutproof
-sleep 10
+open /Applications/Shutproof.app
+sleep 12
 check "running" "$(running)" 1
 check "sleep is switched off" "$(disabled)" 1
 check "idle sleep is stopped too" "$(pgrep -x caffeinate | wc -l | tr -d ' ')" 1

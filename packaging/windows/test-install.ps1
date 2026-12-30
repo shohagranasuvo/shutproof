@@ -19,7 +19,17 @@ function Picture($name) {
   [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $image.Save("$PWD\pictures\windows-$name.png")
 }
-function Window { (Get-Process Shutproof -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Measure-Object).Count }
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Win {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr a, IntPtr b);
+  public static int Visible() { var w = FindWindowW(null, "Shutproof"); return w != IntPtr.Zero && IsWindowVisible(w) ? 1 : 0; }
+  public static void Close() { PostMessageW(FindWindowW(null, "Shutproof"), 0x0010, IntPtr.Zero, IntPtr.Zero); }
+}
+'@
+function Window { [Win]::Visible() }
 
 $nothing = '0x00000000 0x00000000'
 powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1
@@ -42,8 +52,9 @@ Start-Sleep 8
 Check 'running: closing the lid does nothing' (Lid) $nothing
 Check 'window is open' (Window) 1
 Picture 'open'
-(Get-Process Shutproof).CloseMainWindow() | Out-Null
+[Win]::Close()
 Start-Sleep 3
+Picture 'closed'
 Check 'closing the window keeps it running' (Get-Process Shutproof | Measure-Object).Count 1
 Check 'window is hidden' (Window) 0
 Check 'still protected with the window closed' (Lid) $nothing

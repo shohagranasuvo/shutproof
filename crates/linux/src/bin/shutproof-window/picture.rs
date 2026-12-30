@@ -34,21 +34,22 @@ fn color(cr: &cairo::Context, c: &gdk::RGBA, alpha: f64) {
 
 fn draw(cr: &cairo::Context, fg: &gdk::RGBA, accent: &gdk::RGBA, awake: f64) -> Result<(), cairo::Error> {
     let mid = WIDTH / 2.0;
+    // One leaves before the other arrives, so they never overlap.
+    let (bars, asleep) = ((2.0 * awake - 1.0).max(0.0), (1.0 - 2.0 * awake).max(0.0));
 
     // Working: bars grow out of the lid.
     let (gap, bar) = (16.0, 8.0);
     let left = mid - gap * (BARS.len() - 1) as f64 / 2.0;
     for (i, height) in BARS.iter().enumerate() {
-        let h = height * awake;
+        let h = height * bars;
         if h >= bar {
             rounded(cr, left + gap * i as f64 - bar / 2.0, 66.0 - h, bar, h, bar / 2.0);
-            color(cr, accent, awake);
+            color(cr, accent, bars);
             cr.fill()?;
         }
     }
 
     // Asleep: a crescent moon, one disc minus another.
-    let asleep = 1.0 - awake;
     if asleep > 0.01 {
         cr.push_group();
         cr.arc(mid, 40.0, 18.0, 0.0, TAU);
@@ -95,7 +96,7 @@ impl Picture {
         });
         let animation = adw::TimedAnimation::builder()
             .widget(&area)
-            .duration(320)
+            .duration(400)
             .easing(adw::Easing::EaseOutCubic)
             .target(&target)
             .build();

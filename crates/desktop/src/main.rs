@@ -136,8 +136,10 @@ fn run(hidden: bool) -> Result<(), String> {
             .with_title("Shutproof")
             .with_inner_size(ui::SIZE)
             .with_min_inner_size([340.0, 320.0])
+            .with_clamp_size_to_monitor_size(true)
             .with_icon(icon())
             .with_visible(!hidden),
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(
