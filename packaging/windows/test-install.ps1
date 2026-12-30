@@ -94,6 +94,15 @@ Add-LocalGroupMember Users plain
 $dir = 'C:\plain'; New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item dist\Shutproof.exe $dir; icacls $dir /grant 'plain:(OI)(CI)F' | Out-Null
 $login = New-Object pscredential "$env:COMPUTERNAME\plain", $secret
-$test = Start-Process "$dir\Shutproof.exe" '--self-test' -Credential $login -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru -RedirectStandardOutput "$dir\out.txt" -RedirectStandardError "$dir\err.txt"
+# Started this way, a program inherits our APPDATA, which is another user's folder. A real login sets its own.
+Set-Content "$dir\run.cmd" @'
+@echo off
+whoami
+echo inherited %APPDATA%
+net session >nul 2>&1 && echo is an administrator && exit /b 9
+set APPDATA=C:\plain\data
+C:\plain\Shutproof.exe --self-test
+'@
+$test = Start-Process "$env:SystemRoot\System32\cmd.exe" "/c $dir\run.cmd" -Credential $login -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru -RedirectStandardOutput "$dir\out.txt" -RedirectStandardError "$dir\err.txt"
 Get-Content "$dir\out.txt", "$dir\err.txt"
 Check 'works without administrator rights' $test.ExitCode 0
