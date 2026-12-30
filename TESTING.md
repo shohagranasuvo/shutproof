@@ -9,8 +9,9 @@ Run by [GitHub Actions](.github/workflows/build.yml) on every change. A release 
 | The system itself confirms: blocked when on, released when off | yes | yes | yes |
 | A forced kill does not leave the laptop stuck awake | yes | yes, after restart or `--restore` | yes, after restart or `--restore` |
 | The window opens on a real desktop | yes | yes | yes |
-| A second copy does not start | yes | yes | |
+| A second copy does not start | yes | yes | yes |
 | Closing the window keeps it running, opening it again shows it | | yes | |
+| Starts hidden at login, already protecting | | yes | yes |
 | Every control, by mouse and by keyboard | by hand | yes | yes |
 | Works without administrator rights | by hand | yes | one-time setup, tested |
 

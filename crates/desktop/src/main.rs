@@ -23,12 +23,17 @@ const BACKGROUND: &str = "--background";
 struct App {
     worker: Worker,
     quitting: Arc<AtomicBool>,
+    /// Hide once at the start: eframe always shows the window after its first frame.
+    hide: bool,
     #[cfg(any(windows, target_os = "macos"))]
     tray: Option<tray::Tray>,
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.hide) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         // Closing the window keeps Shutproof working in the tray; Quit really ends it.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -163,6 +168,7 @@ fn run(hidden: bool) -> Result<(), String> {
                 tray: tray::Tray::new(&cc.egui_ctx, &worker.remote, &quitting),
                 worker,
                 quitting,
+                hide: hidden,
             }))
         }),
     )
