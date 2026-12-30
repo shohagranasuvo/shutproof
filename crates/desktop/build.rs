@@ -1,0 +1,11 @@
+fn main() {
+    println!("cargo:rerun-if-changed=../../assets/icon.ico");
+    #[cfg(windows)]
+    winresource::WindowsResource::new()
+        .set_icon("../../assets/icon.ico")
+        .set("ProductName", "Shutproof")
+        .set("FileDescription", "Shutproof")
+        .set("LegalCopyright", "MIT License, Shohag Rana")
+        .compile()
+        .expect("cannot add the Windows icon");
+}

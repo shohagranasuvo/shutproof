@@ -1,0 +1,7 @@
+[package]
+name = "shutproof-core"
+description = "Shared logic for Shutproof: when to stay awake, and what to tell the user"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true

@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Shutproof
+Comment=Keep the laptop working with the lid closed
+Exec=@BIN@-window
+Icon=io.github.shohagranasuvo.Shutproof
+Terminal=false
+Categories=Utility;
+Keywords=lid;sleep;awake;suspend;caffeine;claude;
+Actions=on;off;
+
+[Desktop Action on]
+Name=Turn On
+Exec=@BIN@ on
+
+[Desktop Action off]
+Name=Turn Off
+Exec=@BIN@ off

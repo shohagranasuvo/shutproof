@@ -1,0 +1,13 @@
+[Unit]
+Description=Shutproof: keep working with the lid closed
+Documentation=https://github.com/shohagranasuvo/shutproof
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@BIN@ daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
