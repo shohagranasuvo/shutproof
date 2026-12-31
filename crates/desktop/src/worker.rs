@@ -172,6 +172,7 @@ impl Worker {
                     setup = false;
                 }
                 let power = engine.platform.power();
+                let visible = (hooks.visible)();
                 let new = View {
                     snapshot: Snapshot {
                         settings,
@@ -181,15 +182,17 @@ impl Worker {
                         battery: power.percent,
                         on_ac: power.on_ac,
                         // Listing programs costs some work, so only while someone can see it.
-                        ai: if (hooks.visible)() { monitor.ai() } else { Vec::new() },
+                        ai: if visible { monitor.ai() } else { Vec::new() },
                         last,
                     },
                     problem: problem.clone(),
                     setup_note: Native::SETUP_NOTE.filter(|_| setup),
                     start_at_login: login,
                 };
-                if *shared.lock() != new {
-                    *shared.lock() = new;
+                let old = std::mem::replace(&mut *shared.lock(), new.clone());
+                let tray = |v: &View| (v.snapshot.settings.enabled, v.snapshot.state);
+                // Drawing costs far more than measuring, so a hidden window only wakes for its tray icon.
+                if old != new && (visible || tray(&old) != tray(&new)) {
                     (hooks.changed)();
                 }
                 if asked_to_show() {
