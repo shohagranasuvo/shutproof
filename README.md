@@ -85,8 +85,6 @@ Every change is built, installed and used on real Windows, macOS and Ubuntu mach
 Linux so far. If you try it on a Windows laptop or a MacBook, please
 [tell us how it went](https://github.com/shohagranasuvo/shutproof/issues).
 
-In the window, F11 is full screen.
-
 ## Command line (Linux)
 
 ```
@@ -94,6 +92,8 @@ shutproof on | off | toggle
 shutproof for 2h          # or 30m, 1h30m
 shutproof status          # AI tools, temperature, load, battery
 ```
+
+In the Linux window, F11 is full screen.
 
 ## Remove it
 
