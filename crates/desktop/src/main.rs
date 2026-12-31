@@ -15,6 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 /// Passed when the system starts us at login: stay in the tray, show no window.
@@ -137,7 +138,7 @@ fn self_test() -> Result<(), String> {
         let tools = monitor.ai().len();
         println!("load: {load:?} in {:?}", middle - start);
         println!("AI tools: {tools} in {:?}", middle.elapsed());
-        std::thread::sleep(std::time::Duration::from_millis(3100));
+        std::thread::sleep(Duration::from_millis(3100));
     }
     for round in 1..=3 {
         native.block_sleep(true)?;
@@ -195,7 +196,8 @@ fn run(hidden: bool) -> Result<(), String> {
             ui::install_fonts(&cc.egui_ctx);
             let (changed, show) = (cc.egui_ctx.clone(), cc.egui_ctx.clone());
             let worker = Worker::start(Hooks {
-                changed: Box::new(move || changed.request_repaint()),
+                // `request_repaint` would draw everything twice.
+                changed: Box::new(move || changed.request_repaint_after(Duration::from_millis(1))),
                 visible: Box::new(|| VISIBLE.load(Ordering::SeqCst)),
                 show: Box::new(move || show_window(&show)),
                 start_at_login: Box::new(start_at_login),

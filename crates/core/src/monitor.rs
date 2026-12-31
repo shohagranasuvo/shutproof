@@ -8,8 +8,7 @@ use crate::{
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-const LOAD_EVERY: Duration = Duration::from_secs(2);
-const AI_EVERY: Duration = Duration::from_secs(3);
+const LOAD_EVERY: Duration = Duration::from_secs(3);
 
 pub struct Monitor {
     /// `None` when the system tells us nothing; then we report nothing.
@@ -63,8 +62,11 @@ impl Monitor {
         self.load.1
     }
 
+    /// Looked up once for each new load, so both change together and a window
+    /// only has to draw once.
     pub fn ai(&mut self) -> Vec<Ai> {
-        if due(self.ai.0, AI_EVERY)
+        self.load();
+        if self.ai.0 < self.load.0
             && let Some(system) = &mut self.system
         {
             let what = ProcessRefreshKind::nothing()
