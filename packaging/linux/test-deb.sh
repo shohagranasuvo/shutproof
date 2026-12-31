@@ -29,7 +29,7 @@ HTTPServer(("127.0.0.1", 11434), H).serve_forever()
 PY
 python3 /tmp/ollama.py & server=$!
 # A stand-in with the right program name is enough to be found.
-cp /bin/sleep /tmp/claude; cp /bin/sleep /tmp/ollama; /tmp/claude 60 & /tmp/ollama 60 & sleep 4
+cp /bin/sleep /tmp/claude; cp /bin/sleep /tmp/ollama; /tmp/claude 60 & /tmp/ollama 60 & sleep 9 # the list is renewed every 9 seconds
 shutproof status
 shutproof status | grep -q "Claude Code: 1 session"; echo "ok: finds Claude Code"
 shutproof status | grep -q "Ollama: Open. qwen3:8b"; echo "ok: finds the loaded model"

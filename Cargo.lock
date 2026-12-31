@@ -3514,7 +3514,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shutproof-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde_json",
  "sysinfo",
@@ -3523,7 +3523,7 @@ dependencies = [
 
 [[package]]
 name = "shutproof-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "auto-launch",
  "eframe",
@@ -3538,7 +3538,7 @@ dependencies = [
 
 [[package]]
 name = "shutproof-linux"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "gtk4",
  "ksni",

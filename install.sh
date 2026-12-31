@@ -12,9 +12,11 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}"
 desktop="$data/applications/$id.desktop"
 icon="$data/icons/hicolor/scalable/apps/$id.svg"
 unit="$config/systemd/user/shutproof.service"
+window=shutproof-windo # Linux keeps only 15 letters of a program's name
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   systemctl --user disable --now shutproof.service || true
+  pkill -u "$UID" -x "$window" || true
   rm -f "$bin" "$bin-window" "$desktop" "$icon" "$unit" "$config/shutproof/settings"
   systemctl --user daemon-reload
   echo "Shutproof removed."
@@ -48,4 +50,9 @@ systemctl --user enable shutproof.service
 systemd-inhibit --what=sleep:handle-lid-switch --who=Shutproof --why="Updating" \
   sh -c 'systemctl --user restart shutproof.service && sleep 3' ||
   systemctl --user restart shutproof.service
+# An open window is still the old version, and the app icon would only bring that one back.
+if pkill -u "$UID" -x "$window"; then
+  sleep 1
+  systemd-run --user --quiet --collect "$bin-window" || true
+fi
 echo "Shutproof is installed and running. Open it from your apps."

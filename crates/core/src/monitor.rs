@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const LOAD_EVERY: Duration = Duration::from_secs(3);
+/// Looking through every program costs far more than the rest: about 50 ms of
+/// processor time. A little under three loads, so it always goes with the third.
+const AI_EVERY: Duration = Duration::from_secs(8);
 
 pub struct Monitor {
     /// `None` when the system tells us nothing; then we report nothing.
@@ -17,6 +20,8 @@ pub struct Monitor {
     sensor: sensor::Sensor,
     load: (Option<Instant>, Load),
     ai: (Option<Instant>, Vec<Ai>),
+    /// Use is measured between two looks, so the second look comes quickly.
+    ai_measured: bool,
 }
 
 impl Default for Monitor {
@@ -27,6 +32,7 @@ impl Default for Monitor {
             sensor: sensor::Sensor::new(),
             load: (None, Load::default()),
             ai: (None, Vec::new()),
+            ai_measured: false,
         }
     }
 }
@@ -62,14 +68,16 @@ impl Monitor {
         self.load.1
     }
 
-    /// Looked up once for each new load, so both change together and a window
-    /// only has to draw once.
+    /// Only looked up together with a new load, so a window has to draw once for both.
     pub fn ai(&mut self) -> Vec<Ai> {
         self.load();
         if self.ai.0 < self.load.0
+            && (!self.ai_measured || due(self.ai.0, AI_EVERY))
             && let Some(system) = &mut self.system
         {
+            // On Linux even `nothing()` reads every thread, which costs five times more.
             let what = ProcessRefreshKind::nothing()
+                .without_tasks()
                 .with_cpu()
                 .with_memory()
                 .with_exe(UpdateKind::OnlyIfNotSet)
@@ -96,6 +104,7 @@ impl Monitor {
                 tool.models.sort();
                 tool.models.dedup();
             }
+            self.ai_measured = self.ai.0.is_some_and(|t| t.elapsed() < 2 * AI_EVERY);
             self.ai = (Some(Instant::now()), found);
         }
         self.ai.1.clone()
@@ -354,5 +363,9 @@ mod tests {
         assert!((1..=100).contains(&first.memory_percent()), "{first:?}");
         println!("load: {first:?}");
         println!("ai: {:?}", m.ai());
+        let programs = m.system.as_ref().unwrap().processes();
+        assert!(programs.contains_key(&sysinfo::Pid::from_u32(std::process::id())));
+        let thread = |p: &sysinfo::Process| p.thread_kind() == Some(sysinfo::ThreadKind::Userland);
+        assert!(!programs.values().any(thread), "threads are slow to read");
     }
 }

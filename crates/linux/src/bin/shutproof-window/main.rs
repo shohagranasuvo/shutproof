@@ -332,7 +332,10 @@ impl Window {
             eprintln!("cannot start the background app: {e}");
         }
         while self.window.is_visible() {
-            self.refresh().await;
+            // Nobody can see it when it is minimized, covered or the screen is off.
+            if !self.window.is_suspended() {
+                self.refresh().await;
+            }
             glib::timeout_future(REFRESH).await;
         }
     }
