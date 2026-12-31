@@ -15,7 +15,7 @@ Run by [GitHub Actions](.github/workflows/build.yml) on every change. A release 
 | A second copy does not start | yes | yes | | yes |
 | Starts hidden at login, already protecting | | yes | | yes |
 | Every control works by mouse | by hand | yes | | yes |
-| Uses little processor time | by hand | yes | | |
+| Almost no processor time with the window closed, one redraw per reading with it open | by hand | yes | | |
 | Works without administrator rights | by hand | | yes | one-time setup, tested |
 
 Also done on an Ubuntu 26.04 laptop (AMD, GNOME 50): the real lid closed for 1, 6 and 9 minutes without

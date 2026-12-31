@@ -80,8 +80,9 @@ $open = 1..4 | ForEach-Object {
 "processor time in 12 s with the window open: $open"
 [Win]::Close(); Start-Sleep 3
 $hidden = Work; "processor time in 12 s with the window closed: $hidden s"
-# This machine draws without a graphics chip, so an open window may cost a little more here.
-Check 'the open window uses little power' (($open | Measure-Object -Maximum).Maximum -lt 2) $true
+# These machines have no graphics chip: Windows draws in software, 0.5 to 0.75 s for each picture.
+# One picture per reading is 2 to 4 pictures, up to 3 s. Drawing twice per reading took 5.5 s or more.
+Check 'the open window draws once per reading' (($open | Measure-Object -Maximum).Maximum -lt 4) $true
 Check 'the closed window uses almost none' ($hidden -lt 0.3) $true
 "memory: {0:n0} MB" -f ((Get-Process Shutproof).WorkingSet64 / 1MB)
 

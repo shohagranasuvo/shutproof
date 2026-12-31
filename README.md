@@ -53,6 +53,7 @@ Every release has a `SHA256SUMS.txt` to check your download against, and is buil
 - **Saves the battery.** At 15% on battery it lets the laptop sleep. Choose any limit from 5% to 50%.
 - **Shows proof.** "Lid closed for 42 min, never slept. Battery 79% to 71%."
 - **Cleans up.** Turning it off, quitting or uninstalling puts your settings back.
+- **Fills the screen.** The window opens maximized, and F11 is full screen.
 - **Private.** No account, no tracking. It only talks to your own laptop.
 
 ![The Shutproof window with the switch, the timer, the AI tools and the live readings](media/window.png)
@@ -92,8 +93,6 @@ shutproof on | off | toggle
 shutproof for 2h          # or 30m, 1h30m
 shutproof status          # AI tools, temperature, load, battery
 ```
-
-In the Linux window, F11 is full screen.
 
 ## Remove it
 
