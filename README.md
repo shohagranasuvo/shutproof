@@ -5,7 +5,7 @@
 
 **Shut the lid. The work keeps going.**
 
-Close your laptop and Claude Code, builds, downloads and everything else keep running.<br>
+Close your laptop and Claude Code, Codex, Ollama, builds and everything else keep running.<br>
 Free, open source, for Windows, macOS and Linux.
 
 [![Build and test](https://github.com/shohagranasuvo/shutproof/actions/workflows/build.yml/badge.svg)](https://github.com/shohagranasuvo/shutproof/actions/workflows/build.yml)
@@ -42,11 +42,20 @@ Every release has a `SHA256SUMS.txt` to check your download against, and is buil
 ## What it does
 
 - **One switch.** On: the lid does nothing. Off: your laptop behaves as before.
+- **Timer.** Always, or 1, 2, 4 or 8 hours. Then the lid works normally again.
+- **Shows every AI tool that is running.** Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, Aider,
+  Cursor, Windsurf, ChatGPT, Ollama, LM Studio, llama.cpp and more, with how much processor and memory each
+  one uses. For Ollama and LM Studio it names the models that are loaded.
+- **Heat protection.** It watches the temperature, the processor and the graphics chip. When the laptop runs
+  hot it lowers the power, and gives it back when it has cooled down. **It never pauses your apps.**
+- **Memory warning** (Linux). Tells you before the system starts to close apps to free memory.
 - **Opens without a password**, if you want. Turn that off and the screen locks when you close the lid.
 - **Saves the battery.** At 15% on battery it lets the laptop sleep. Choose any limit from 5% to 50%.
 - **Shows proof.** "Lid closed for 42 min, never slept. Battery 79% to 71%."
 - **Cleans up.** Turning it off, quitting or uninstalling puts your settings back.
-- **Private.** No account, no tracking, no internet connection.
+- **Private.** No account, no tracking. It only talks to your own laptop.
+
+![The Shutproof window with the switch, the timer, the AI tools and the live readings](media/window.png)
 
 > [!WARNING]
 > **Do not put a running laptop in a bag.** It can get very hot. With *Open without Password* on,
@@ -54,15 +63,20 @@ Every release has a `SHA256SUMS.txt` to check your download against, and is buil
 
 ## How it works
 
-| | Lid | Screen lock | After a crash |
-|---|---|---|---|
-| **Linux** | A systemd-logind block lock | GNOME or freedesktop idle inhibitor | The system releases both at once |
-| **Windows** | Sets the power plan's lid action to "Do nothing" | `SetThreadExecutionState` | Your old lid action comes back at the next start |
-| **macOS** | `pmset disablesleep` | `caffeinate` | Sleep is allowed again at the next start |
+| | Lid | Screen lock | Lower power when hot | After a crash |
+|---|---|---|---|---|
+| **Linux** | A systemd-logind block lock | GNOME or freedesktop idle inhibitor | Holds the "power saver" mode of power-profiles-daemon | The system releases everything at once |
+| **Windows** | Sets the power plan's lid action to "Do nothing" | `SetThreadExecutionState` | Limits the processor to 70% in the power plan | Your old settings come back at the next start |
+| **macOS** | `pmset disablesleep` | `caffeinate` | Low Power Mode, on Macs that have it | Your old settings come back at the next start |
 
-macOS only lets an administrator change that setting. The first time, Shutproof asks for your
-password and adds the file `/etc/sudoers.d/shutproof`, which allows exactly two commands:
-`pmset -a disablesleep 0` and `pmset -a disablesleep 1`.
+**When is it too hot?** At the limit you choose (85 °C) for 10 seconds, or within 8 °C of it while the processor
+or the graphics chip is at 90% or more for a minute. Without a temperature reading, 5 minutes at full load. Full power comes
+back after a calm minute, 15 °C below the limit. Many Windows laptops only show their temperature to
+administrators, so there it often goes by load.
+
+**macOS and your password.** macOS only lets an administrator change these settings. The first time, Shutproof
+asks for your password and adds the file `/etc/sudoers.d/shutproof`. It allows only `pmset` with
+`disablesleep` or `lowpowermode`, set to 0 or 1, and nothing else.
 
 ## Tested
 
@@ -71,10 +85,14 @@ Every change is built, installed and used on real Windows, macOS and Ubuntu mach
 Linux so far. If you try it on a Windows laptop or a MacBook, please
 [tell us how it went](https://github.com/shohagranasuvo/shutproof/issues).
 
+In the window, F11 is full screen.
+
 ## Command line (Linux)
 
 ```
-shutproof on | off | toggle | status
+shutproof on | off | toggle
+shutproof for 2h          # or 30m, 1h30m
+shutproof status          # AI tools, temperature, load, battery
 ```
 
 ## Remove it

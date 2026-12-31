@@ -130,9 +130,15 @@ fn self_test() -> Result<(), String> {
     let before = native.is_blocking();
     println!("blocking before: {before}");
     let mut monitor = shutproof_core::monitor::Monitor::default();
-    monitor.load();
-    std::thread::sleep(std::time::Duration::from_millis(2100));
-    println!("load: {:?}", monitor.load());
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let load = monitor.load();
+        let middle = std::time::Instant::now();
+        let tools = monitor.ai().len();
+        println!("load: {load:?} in {:?}", middle - start);
+        println!("AI tools: {tools} in {:?}", middle.elapsed());
+        std::thread::sleep(std::time::Duration::from_millis(3100));
+    }
     for round in 1..=3 {
         native.block_sleep(true)?;
         native.block_idle_lock(true)?;

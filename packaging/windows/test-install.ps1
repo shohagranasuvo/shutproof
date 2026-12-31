@@ -70,8 +70,13 @@ Check 'opening it again shows the window' (Window) 1
 Picture 'reopened'
 $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Shutproof
 Check 'starts at login' ($run -like '*Shutproof.exe*--background*') $true
-$cpu = (Get-Process Shutproof).CPU; Start-Sleep 10
-"processor time used in 10 s: {0:n2} s" -f ((Get-Process Shutproof).CPU - $cpu)
+function Work { $a = (Get-Process Shutproof).CPU; Start-Sleep 12; [math]::Round((Get-Process Shutproof).CPU - $a, 2) }
+$open = Work; "processor time in 12 s with the window open: $open s"
+[Win]::Close(); Start-Sleep 3
+$hidden = Work; "processor time in 12 s with the window closed: $hidden s"
+# This machine draws without a graphics chip, so an open window may cost a little more here.
+Check 'the open window uses little power' ($open -lt 2) $true
+Check 'the closed window uses almost none' ($hidden -lt 0.4) $true
 "memory: {0:n0} MB" -f ((Get-Process Shutproof).WorkingSet64 / 1MB)
 
 Stop-Process -Name Shutproof -Force
