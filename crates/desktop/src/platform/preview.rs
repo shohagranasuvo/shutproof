@@ -25,6 +25,10 @@ impl Native {
     pub fn is_blocking(&self) -> bool {
         false
     }
+
+    pub fn is_saving_power(&self) -> bool {
+        false
+    }
 }
 
 impl Default for Native {
@@ -53,4 +57,7 @@ impl Platform for Native {
     }
     fn lid_shut(&mut self, _lock: bool) {}
     fn lid_opened(&mut self) {}
+    fn save_power(&mut self, _save: bool) -> Result<(), String> {
+        Ok(())
+    }
 }

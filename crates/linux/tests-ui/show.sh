@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shows the window in a browser at http://127.0.0.1:<8080+display> with fake data.
-# Usage: show.sh <display> <light|dark> '<snapshot tuple>'
+# Usage: show.sh <display> <light|dark> <snapshot file>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export GDK_BACKEND=broadway BROADWAY_DISPLAY=":$1" GSK_RENDERER=broadway GTK_A11Y=none

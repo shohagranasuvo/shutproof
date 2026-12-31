@@ -1,18 +1,28 @@
-//! The window. It mirrors the Linux one: a status, one main switch, facts, options.
+//! The window. It mirrors the Linux one: status, main switch, timer and AI tools on
+//! one side, the laptop and the options on the other.
 
 use crate::worker::{Action, View};
 use egui::{
-    Align, Color32, CornerRadius, FontFamily, FontId, Id, Layout, Margin, Pos2, Rect, Response, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
+    Align, Color32, CornerRadius, FontFamily, FontId, Id, Layout, Pos2, Rect, Response, RichText, Sense,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use shutproof_core::{
-    policy::{LIMITS, State},
+    heat::{self, Heat, MEMORY_FULL},
+    policy::{self, State},
+    settings::{self, TIMERS},
+    snapshot::Snapshot,
     text,
 };
-use std::sync::Arc;
+use std::{ops::RangeInclusive, sync::Arc};
 
-pub const SIZE: Vec2 = vec2(440.0, 740.0);
-const CONTENT_WIDTH: f32 = 400.0;
+/// The size when it does not fill the screen.
+pub const SIZE: Vec2 = vec2(1120.0, 800.0);
+/// Below this width the two columns become one.
+const TWO_COLUMNS: f32 = 820.0;
+const WIDEST: f32 = 1200.0;
+const WIDEST_COLUMN: f32 = 480.0;
+const EDGE: f32 = 20.0;
+const GAP: f32 = 30.0;
 const LIMIT_STEP: u8 = 5;
 
 struct Palette {
@@ -28,6 +38,8 @@ struct Palette {
     track: Color32,
     button: Color32,
     warn: Color32,
+    /// A bar that is too high.
+    hot: Color32,
 }
 
 const LIGHT: Palette = Palette {
@@ -41,6 +53,7 @@ const LIGHT: Palette = Palette {
     track: Color32::from_rgb(142, 142, 150),
     button: Color32::from_rgb(236, 236, 239),
     warn: Color32::from_rgb(170, 70, 0),
+    hot: Color32::from_rgb(224, 112, 0),
 };
 
 const DARK: Palette = Palette {
@@ -54,6 +67,7 @@ const DARK: Palette = Palette {
     track: Color32::from_rgb(122, 122, 130),
     button: Color32::from_rgb(76, 76, 82),
     warn: Color32::from_rgb(255, 190, 111),
+    hot: Color32::from_rgb(255, 163, 72),
 };
 
 fn palette(ui: &Ui) -> &'static Palette {
@@ -108,78 +122,205 @@ pub fn install_fonts(ctx: &egui::Context) {
 pub fn show(ui: &mut Ui, view: &View) -> Vec<Action> {
     let mut actions = Vec::new();
     let p = palette(ui);
-    let s = &view.snapshot;
     ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, p.window);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let width = ui.available_width().min(CONTENT_WIDTH + 40.0) - 40.0;
-        let side = (ui.available_width() - width) / 2.0;
-        egui::Frame::new().outer_margin(Margin::symmetric(side as i8, 0)).show(ui, |ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-            ui.add_space(20.0);
-
-            ui.vertical_centered(|ui| {
-                picture(ui, p, s.state == State::On);
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new(text::headline(s.state)).font(FontId::new(24.0, bold())).color(p.text),
-                );
-                ui.add_space(6.0);
-                let detail = text::detail(s.state, s.battery_limit);
-                ui.label(RichText::new(detail).size(14.0).color(p.dim));
-                if let Some(problem) = &view.problem {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(problem).size(14.0).color(p.warn));
+        let full = ui.available_width();
+        let two = full >= TWO_COLUMNS;
+        let width = (full - 2.0 * EDGE).min(if two { WIDEST } else { WIDEST_COLUMN });
+        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        ui.add_space(EDGE);
+        ui.horizontal_top(|ui| {
+            ui.add_space((full - width) / 2.0);
+            let column = if two { (width - GAP) / 2.0 } else { width };
+            ui.vertical(|ui| {
+                ui.set_width(column);
+                working(ui, p, view, &mut actions);
+                if !two {
+                    laptop(ui, p, view, &mut actions);
                 }
             });
-            ui.add_space(20.0);
-
-            card(ui, p, |ui| {
-                switch_row(ui, p, "Stay Awake with Lid Closed", view.setup_note, s.enabled, || {
-                    actions.push(Action::Enabled(!s.enabled));
+            if two {
+                ui.add_space(GAP - 8.0);
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    laptop(ui, p, view, &mut actions);
                 });
-            });
-
-            heading(ui, p, "Right Now");
-            card(ui, p, |ui| {
-                fact(ui, p, "Claude Code", &text::claude(s.claude_sessions));
-                line(ui, p);
-                fact(ui, p, "Battery", &text::battery(s));
-                line(ui, p);
-                row(ui, p, "Last Time", Some(&text::last_session(s.last)), 0.0, |_| {});
-            });
-
-            heading(ui, p, "Options");
-            card(ui, p, |ui| {
-                let note = text::password(s.skip_password);
-                switch_row(ui, p, "Open without Password", Some(note), s.skip_password, || {
-                    actions.push(Action::SkipPassword(!s.skip_password));
-                });
-                line(ui, p);
-                let note = "Sleep at this level when unplugged";
-                row(ui, p, "Battery Limit", Some(note), 116.0, |ui| {
-                    if let Some(limit) = stepper(ui, p, s.battery_limit) {
-                        actions.push(Action::BatteryLimit(limit));
-                    }
-                });
-                line(ui, p);
-                switch_row(ui, p, "Start at Login", None, view.start_at_login, || {
-                    actions.push(Action::StartAtLogin(!view.start_at_login));
-                });
-            });
-            ui.add_space(14.0);
-            ui.vertical_centered(|ui| {
-                let tip = "Keep the laptop in open air, not in a bag. It can get hot.";
-                ui.label(RichText::new(tip).size(12.5).color(p.dim));
-            });
-            ui.add_space(16.0);
+            }
         });
+        ui.add_space(EDGE);
     });
     actions
 }
 
+/// The status, the main switch with its timer, and the AI tools.
+fn working(ui: &mut Ui, p: &Palette, view: &View, actions: &mut Vec<Action>) {
+    let s = &view.snapshot;
+    ui.vertical_centered(|ui| {
+        picture(ui, p, s.state == State::On);
+        ui.add_space(14.0);
+        ui.label(RichText::new(text::headline(s.state)).font(FontId::new(24.0, bold())).color(p.text));
+        ui.add_space(6.0);
+        ui.label(RichText::new(text::detail(s)).size(14.0).color(p.dim));
+        if let Some(problem) = &view.problem {
+            ui.add_space(8.0);
+            ui.label(RichText::new(problem).size(14.0).color(p.warn));
+        }
+    });
+    ui.add_space(20.0);
+
+    card(ui, p, |ui| {
+        let on = s.settings.enabled;
+        switch_row(ui, p, "Stay Awake with Lid Closed", view.setup_note, on, || {
+            actions.push(Action::Enabled(!on));
+        });
+        line(ui, p);
+        if let Some(minutes) = timer(ui, p, s) {
+            actions.push(Action::Timer(minutes));
+        }
+    });
+
+    heading(ui, p, "AI Running Now");
+    card(ui, p, |ui| {
+        if s.ai.is_empty() {
+            row(ui, p, text::NO_AI, Some(text::NO_AI_NOTE), 0.0, |_| {});
+        }
+        for (i, tool) in s.ai.iter().enumerate() {
+            if i > 0 {
+                line(ui, p);
+            }
+            row(ui, p, &tool.name, Some(&text::ai_note(tool)), 90.0, |ui| {
+                ui.label(RichText::new(text::ai_value(tool)).size(14.0).color(p.dim));
+            });
+        }
+    });
+}
+
+/// Live readings, and the options.
+fn laptop(ui: &mut Ui, p: &Palette, view: &View, actions: &mut Vec<Action>) {
+    let s = &view.snapshot;
+    let (load, set) = (&s.load, &s.settings);
+    heading(ui, p, "This Laptop");
+    card(ui, p, |ui| {
+        let part = |v: Option<u8>| v.map(|v| f32::from(v) / 100.0);
+        let hot = load.temperature.is_some_and(|t| t >= i32::from(set.heat_limit)) || s.heat != Heat::Normal;
+        // 30 °C is an idle laptop and 100 °C is where chips stop, so that is the scale.
+        let share = load.temperature.map(|t| (t - 30) as f32 / 70.0);
+        meter(ui, p, "Temperature", None, &text::temperature(load.temperature), share, hot);
+        line(ui, p);
+        meter(ui, p, "Processor", None, &text::percent(load.cpu), part(load.cpu), false);
+        line(ui, p);
+        meter(ui, p, "Graphics", None, &text::percent(load.gpu), part(load.gpu), false);
+        line(ui, p);
+        let used = load.memory_percent();
+        let note = text::memory_note(load);
+        meter(ui, p, "Memory", Some(&note), &text::memory(load), part(Some(used)), used >= MEMORY_FULL);
+        line(ui, p);
+        let low = !s.on_ac && s.battery.is_some_and(|b| b <= set.battery_limit);
+        let charge = part(s.battery);
+        meter(ui, p, "Battery", Some(text::plug(s.on_ac)), &text::percent(s.battery), charge, low);
+        line(ui, p);
+        row(ui, p, "Last Time", Some(&text::last_session(s.last)), 0.0, |_| {});
+    });
+
+    heading(ui, p, "Options");
+    card(ui, p, |ui| {
+        switch_row(ui, p, "Heat Protection", Some(&text::cooling(s)), set.cool, || {
+            actions.push(Action::Cool(!set.cool));
+        });
+        line(ui, p);
+        let note = "Lower the power from this temperature";
+        row(ui, p, "Heat Limit", Some(note), 122.0, |ui| {
+            if let Some(limit) = stepper(ui, p, "heat limit", set.heat_limit, " °C", &heat::LIMITS) {
+                actions.push(Action::HeatLimit(limit));
+            }
+        });
+        line(ui, p);
+        let note = text::password(set.skip_password);
+        switch_row(ui, p, "Open without Password", Some(note), set.skip_password, || {
+            actions.push(Action::SkipPassword(!set.skip_password));
+        });
+        line(ui, p);
+        let note = "Sleep at this level when unplugged";
+        row(ui, p, "Battery Limit", Some(note), 122.0, |ui| {
+            if let Some(limit) = stepper(ui, p, "battery limit", set.battery_limit, "%", &policy::LIMITS) {
+                actions.push(Action::BatteryLimit(limit));
+            }
+        });
+        line(ui, p);
+        switch_row(ui, p, "Start at Login", None, view.start_at_login, || {
+            actions.push(Action::StartAtLogin(!view.start_at_login));
+        });
+    });
+    ui.add_space(12.0);
+    ui.vertical_centered(|ui| ui.label(RichText::new(text::TIP).size(12.5).color(p.dim)));
+}
+
+/// "Always, 1 h, 2 h…" in one strip. Returns the minutes of the one that was clicked.
+fn timer(ui: &mut Ui, p: &Palette, s: &Snapshot) -> Option<u32> {
+    let now = s.settings.timer.map_or(0, |t| t.minutes);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::hover());
+    let strip = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(rect.width() - 28.0, 32.0));
+    ui.painter().rect_filled(strip, 8.0, p.button);
+    let each = strip.width() / TIMERS.len() as f32;
+    let mut clicked = None;
+    for (i, hours) in TIMERS.into_iter().enumerate() {
+        let cell = Rect::from_min_size(strip.min + vec2(each * i as f32, 0.0), vec2(each, strip.height()));
+        let (label, chosen) = (text::timer_choice(hours), s.settings.enabled && now == hours * 60);
+        let response = ui
+            .interact(cell, Id::unique(("timer", hours)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let name = if hours == 0 { "No timer".into() } else { format!("Timer {label}") };
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, &name));
+        if chosen {
+            ui.painter().rect_filled(cell.shrink(2.0), 6.0, p.fill);
+        } else if response.hovered() {
+            ui.painter().rect_filled(cell.shrink(2.0), 6.0, p.button.lerp_to_gamma(p.dim, 0.25));
+        }
+        let ink = if chosen { Color32::WHITE } else { p.text };
+        ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, label, FontId::new(13.5, bold()), ink);
+        focus_ring(ui, p, &response, cell, 8);
+        if response.clicked() {
+            clicked = Some(hours * 60);
+        }
+    }
+    let note =
+        ui.painter().layout_no_wrap(text::timer(s, settings::now()), FontId::proportional(12.5), p.dim);
+    let place = Rect::from_min_size(pos2(strip.left(), strip.bottom() + 8.0), note.size());
+    ui.put(place, egui::Label::new(note));
+    clicked
+}
+
+/// A name, a bar and a value.
+fn meter(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    note: Option<&str>,
+    value: &str,
+    share: Option<f32>,
+    hot: bool,
+) {
+    row(ui, p, title, note, 176.0, |ui| {
+        let (rect, response) = ui.allocate_exact_size(vec2(64.0, 20.0), Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}: {value}")));
+        let place = rect.right_center();
+        ui.painter().text(place, egui::Align2::RIGHT_CENTER, value, FontId::proportional(14.0), p.text);
+        if let Some(share) = share {
+            let (bar, _) = ui.allocate_exact_size(vec2(100.0, 8.0), Sense::hover());
+            ui.painter().rect_filled(bar, 4.0, p.button);
+            let width = bar.width() * share.clamp(0.0, 1.0);
+            if width >= 1.0 {
+                let color = if hot { p.hot } else { p.fill };
+                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(width.max(8.0), 8.0)), 4.0, color);
+            }
+        }
+    });
+}
+
 fn heading(ui: &mut Ui, p: &Palette, title: &str) {
-    ui.add_space(18.0);
+    if ui.min_rect().height() > 1.0 {
+        ui.add_space(18.0);
+    }
     ui.label(RichText::new(title).font(FontId::new(14.0, bold())).color(p.text));
     ui.add_space(8.0);
 }
@@ -236,12 +377,6 @@ fn row(
     rect
 }
 
-fn fact(ui: &mut Ui, p: &Palette, title: &str, value: &str) {
-    row(ui, p, title, None, 150.0, |ui| {
-        ui.label(RichText::new(value).size(14.0).color(p.dim));
-    });
-}
-
 /// The whole row is the switch, so it is easy to hit.
 fn switch_row(ui: &mut Ui, p: &Palette, title: &str, note: Option<&str>, on: bool, changed: impl FnOnce()) {
     let mut knob = Rect::NOTHING;
@@ -262,14 +397,22 @@ fn switch_row(ui: &mut Ui, p: &Palette, title: &str, note: Option<&str>, on: boo
     }
 }
 
-fn stepper(ui: &mut Ui, p: &Palette, value: u8) -> Option<u8> {
-    let plus = round_button(ui, p, "Raise battery limit", true, value < *LIMITS.end());
-    let minus = round_button(ui, p, "Lower battery limit", false, value > *LIMITS.start());
-    ui.label(RichText::new(format!("{value}%")).size(14.0).color(p.text));
+/// Minus, plus and the value. Steps to the next multiple of five.
+fn stepper(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    value: u8,
+    unit: &str,
+    range: &RangeInclusive<u8>,
+) -> Option<u8> {
+    let plus = round_button(ui, p, &format!("Raise {name}"), true, value < *range.end());
+    let minus = round_button(ui, p, &format!("Lower {name}"), false, value > *range.start());
+    ui.label(RichText::new(format!("{value}{unit}")).size(14.0).color(p.text));
     if plus {
-        Some((value / LIMIT_STEP * LIMIT_STEP + LIMIT_STEP).min(*LIMITS.end()))
+        Some((value / LIMIT_STEP * LIMIT_STEP + LIMIT_STEP).min(*range.end()))
     } else if minus {
-        Some(value.div_ceil(LIMIT_STEP).saturating_sub(1).saturating_mul(LIMIT_STEP).max(*LIMITS.start()))
+        Some(value.div_ceil(LIMIT_STEP).saturating_sub(1).saturating_mul(LIMIT_STEP).max(*range.start()))
     } else {
         None
     }

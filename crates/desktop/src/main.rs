@@ -20,6 +20,9 @@ use std::{
 /// Passed when the system starts us at login: stay in the tray, show no window.
 const BACKGROUND: &str = "--background";
 
+/// Is the window on the screen? If not, there is no need to look for AI tools.
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+
 struct App {
     worker: Worker,
     quitting: Arc<AtomicBool>,
@@ -32,12 +35,16 @@ struct App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if std::mem::take(&mut self.hide) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            hide_window(ctx);
         }
         // Closing the window keeps Shutproof working in the tray; Quit really ends it.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            hide_window(ctx);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(tray) = &mut self.tray {
@@ -57,9 +64,21 @@ impl eframe::App for App {
     }
 }
 
+/// Started hidden, so the window still has to fill the screen when it first opens.
+static FILL_SCREEN: AtomicBool = AtomicBool::new(false);
+
+fn hide_window(ctx: &egui::Context) {
+    VISIBLE.store(false, Ordering::SeqCst);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+}
+
 fn show_window(ctx: &egui::Context) {
+    VISIBLE.store(true, Ordering::SeqCst);
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    if FILL_SCREEN.swap(false, Ordering::SeqCst) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+    }
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     ctx.request_repaint();
 }
@@ -110,6 +129,10 @@ fn self_test() -> Result<(), String> {
     println!("needs setup: {}", native.needs_setup());
     let before = native.is_blocking();
     println!("blocking before: {before}");
+    let mut monitor = shutproof_core::monitor::Monitor::default();
+    monitor.load();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    println!("load: {:?}", monitor.load());
     for round in 1..=3 {
         native.block_sleep(true)?;
         native.block_idle_lock(true)?;
@@ -122,10 +145,19 @@ fn self_test() -> Result<(), String> {
             return Err("the system did not follow".into());
         }
     }
-    // A crash: block, never release, then recover the way the next start does.
+    // Cooling down: some systems do not have it, and then we must say so.
+    let speed_before = native.is_saving_power();
+    let cooling = native.save_power(true);
+    match &cooling {
+        Ok(()) if !native.is_saving_power() => return Err("the power was not lowered".into()),
+        Ok(()) => println!("lower power: works"),
+        Err(e) => println!("lower power: not available ({e})"),
+    }
+    // A crash: change both, never release, then recover the way the next start does.
     native.block_sleep(true)?;
     Native::restore()?;
-    let recovered = Native::new().is_blocking() == before;
+    let after = Native::new();
+    let recovered = after.is_blocking() == before && after.is_saving_power() == speed_before;
     println!("recovered after a crash: {recovered}");
     if recovered { Ok(()) } else { Err("a crash would leave the setting changed".into()) }
 }
@@ -135,6 +167,8 @@ fn run(hidden: bool) -> Result<(), String> {
         worker::ask_to_show();
         return Ok(());
     };
+    VISIBLE.store(!hidden, Ordering::SeqCst);
+    FILL_SCREEN.store(hidden, Ordering::SeqCst);
     let first_run = settings::folder().is_some_and(|d| !d.join("settings").exists());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -143,6 +177,7 @@ fn run(hidden: bool) -> Result<(), String> {
             .with_min_inner_size([340.0, 320.0])
             .with_clamp_size_to_monitor_size(true)
             .with_icon(icon())
+            .with_maximized(!hidden)
             .with_visible(!hidden),
         centered: true,
         ..Default::default()
@@ -155,6 +190,7 @@ fn run(hidden: bool) -> Result<(), String> {
             let (changed, show) = (cc.egui_ctx.clone(), cc.egui_ctx.clone());
             let worker = Worker::start(Hooks {
                 changed: Box::new(move || changed.request_repaint()),
+                visible: Box::new(|| VISIBLE.load(Ordering::SeqCst)),
                 show: Box::new(move || show_window(&show)),
                 start_at_login: Box::new(start_at_login),
             });
@@ -303,7 +339,7 @@ mod tray {
         }
 
         pub fn update(&mut self, view: &View) {
-            let now = (view.snapshot.enabled, view.snapshot.state);
+            let now = (view.snapshot.settings.enabled, view.snapshot.state);
             // A click flips the check mark by itself, so always set it to the truth.
             self.awake.set_checked(now.0);
             if self.shown == Some(now) {

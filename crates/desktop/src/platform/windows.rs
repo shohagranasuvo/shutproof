@@ -1,5 +1,5 @@
-//! Windows: the "when I close the lid" power setting, plus an execution-state
-//! request that stops idle sleep. Neither needs administrator rights.
+//! Windows: two settings of the power plan, plus an execution-state request that
+//! stops idle sleep. None of them needs administrator rights on Windows 10 or 11.
 
 use super::undo;
 use shutproof_core::{engine::Platform, policy::Power};
@@ -26,7 +26,8 @@ use windows_sys::{
             },
             Shutdown::LockWorkStation,
             SystemServices::{
-                GUID_LIDCLOSE_ACTION, GUID_LIDSWITCH_STATE_CHANGE, GUID_SYSTEM_BUTTON_SUBGROUP,
+                GUID_LIDCLOSE_ACTION, GUID_LIDSWITCH_STATE_CHANGE, GUID_PROCESSOR_SETTINGS_SUBGROUP,
+                GUID_PROCESSOR_THROTTLE_MAXIMUM, GUID_SYSTEM_BUTTON_SUBGROUP,
             },
             Threading::{GetCurrentProcess, OpenProcessToken},
             WindowsProgramming::QueryUnbiasedInterruptTime,
@@ -37,11 +38,36 @@ use windows_sys::{
 };
 
 const DO_NOTHING: u32 = 0;
+/// Percent of full speed while cooling down. It also ends the short boosts that heat up most.
+const COOL_SPEED: u32 = 70;
 static LID_CLOSED: AtomicBool = AtomicBool::new(false);
 
-/// What the lid did before we changed it, and in which power plan.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Lid {
+enum Setting {
+    Lid,
+    Speed,
+}
+
+impl Setting {
+    fn ids(self) -> (&'static GUID, &'static GUID) {
+        match self {
+            Self::Lid => (&GUID_SYSTEM_BUTTON_SUBGROUP, &GUID_LIDCLOSE_ACTION),
+            Self::Speed => (&GUID_PROCESSOR_SETTINGS_SUBGROUP, &GUID_PROCESSOR_THROTTLE_MAXIMUM),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lid => "lid",
+            Self::Speed => "speed",
+        }
+    }
+}
+
+/// A setting of one power plan, plugged in (`ac`) and on battery (`dc`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Value {
+    setting: Setting,
     scheme: u128,
     ac: u32,
     dc: u32,
@@ -73,45 +99,48 @@ fn active_scheme() -> Result<u128, String> {
     }
 }
 
-impl Lid {
-    fn read(scheme: u128) -> Result<Self, String> {
+impl Value {
+    fn read(setting: Setting, scheme: u128) -> Result<Self, String> {
         let plan = GUID::from_u128(scheme);
-        let (group, setting) = (&GUID_SYSTEM_BUTTON_SUBGROUP, &GUID_LIDCLOSE_ACTION);
+        let (group, id) = setting.ids();
+        let what = format!("cannot read the {} setting", setting.name());
         let (mut ac, mut dc) = (0, 0);
         // SAFETY: every pointer is to a live local or constant.
         unsafe {
-            let code = PowerReadACValueIndex(ptr::null_mut(), &plan, group, setting, &mut ac);
-            check("cannot read the lid setting", code)?;
-            let code = PowerReadDCValueIndex(ptr::null_mut(), &plan, group, setting, &mut dc);
-            check("cannot read the lid setting", code)?;
+            check(&what, PowerReadACValueIndex(ptr::null_mut(), &plan, group, id, &mut ac))?;
+            check(&what, PowerReadDCValueIndex(ptr::null_mut(), &plan, group, id, &mut dc))?;
         }
-        Ok(Self { scheme, ac, dc })
+        Ok(Self { setting, scheme, ac, dc })
     }
 
     fn write(self) -> Result<(), String> {
         let plan = GUID::from_u128(self.scheme);
-        let (group, setting) = (&GUID_SYSTEM_BUTTON_SUBGROUP, &GUID_LIDCLOSE_ACTION);
+        let (group, id) = self.setting.ids();
+        let what = format!("cannot change the {} setting", self.setting.name());
         // SAFETY: every pointer is to a live local or constant.
         unsafe {
-            let code = PowerWriteACValueIndex(ptr::null_mut(), &plan, group, setting, self.ac);
-            check("cannot change the lid setting", code)?;
-            let code = PowerWriteDCValueIndex(ptr::null_mut(), &plan, group, setting, self.dc);
-            check("cannot change the lid setting", code)?;
+            check(&what, PowerWriteACValueIndex(ptr::null_mut(), &plan, group, id, self.ac))?;
+            check(&what, PowerWriteDCValueIndex(ptr::null_mut(), &plan, group, id, self.dc))?;
             // Changes only take effect when the plan is made active again.
             if active_scheme()? == self.scheme {
-                check("cannot apply the lid setting", PowerSetActiveScheme(ptr::null_mut(), &plan))?;
+                check(&what, PowerSetActiveScheme(ptr::null_mut(), &plan))?;
             }
         }
         Ok(())
     }
 
     fn render(self) -> String {
-        format!("{:032x} {} {}", self.scheme, self.ac, self.dc)
+        format!("{} {:032x} {} {}\n", self.setting.name(), self.scheme, self.ac, self.dc)
     }
 
-    fn parse(text: &str) -> Option<Self> {
-        let mut parts = text.split_whitespace();
+    fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.split_whitespace();
         Some(Self {
+            setting: match parts.next()? {
+                "lid" => Setting::Lid,
+                "speed" => Setting::Speed,
+                _ => return None,
+            },
             scheme: u128::from_str_radix(parts.next()?, 16).ok()?,
             ac: parts.next()?.parse().ok()?,
             dc: parts.next()?.parse().ok()?,
@@ -176,8 +205,8 @@ fn allow_sleep_request() -> bool {
 }
 
 pub struct Native {
-    /// The lid setting to put back, while we are holding the laptop awake.
-    before: Option<Lid>,
+    /// What to put back, for each setting that we have changed now.
+    before: Vec<Value>,
     idle_blocked: bool,
 }
 
@@ -186,33 +215,86 @@ impl Native {
 
     pub fn new() -> Self {
         if let Err(e) = Self::restore() {
-            eprintln!("cannot restore the lid setting: {e}");
+            eprintln!("cannot restore the power settings: {e}");
         }
         watch_lid();
-        Self { before: None, idle_blocked: false }
+        Self { before: Vec::new(), idle_blocked: false }
     }
 
     pub fn needs_setup(&self) -> bool {
         false
     }
 
-    /// Puts the lid setting back after a crash or a forced shutdown.
+    /// Puts the settings back after a crash or a forced shutdown.
     pub fn restore() -> Result<(), String> {
-        if let Some(lid) = undo::load().as_deref().and_then(Lid::parse) {
-            lid.write()?;
-        }
+        let note = undo::load().unwrap_or_default();
+        // Try all of them, even if one fails.
+        let results: Vec<_> = note.lines().filter_map(Value::parse).map(Value::write).collect();
+        results.into_iter().collect::<Result<(), _>>()?;
         undo::clear();
         Ok(())
     }
 
     /// Asks Windows itself whether closing the lid does nothing right now.
     pub fn is_blocking(&self) -> bool {
-        active_scheme().and_then(Lid::read).is_ok_and(|l| l.ac == DO_NOTHING && l.dc == DO_NOTHING)
+        active_scheme()
+            .and_then(|s| Value::read(Setting::Lid, s))
+            .is_ok_and(|v| v.ac == DO_NOTHING && v.dc == DO_NOTHING)
+    }
+
+    /// Asks Windows itself whether the processor is held back right now.
+    pub fn is_saving_power(&self) -> bool {
+        active_scheme()
+            .and_then(|s| Value::read(Setting::Speed, s))
+            .is_ok_and(|v| v.ac <= COOL_SPEED && v.dc <= COOL_SPEED)
+    }
+
+    fn changed(&self, setting: Setting) -> Option<Value> {
+        self.before.iter().copied().find(|v| v.setting == setting)
+    }
+
+    fn save_note(&self) -> Result<(), String> {
+        if self.before.is_empty() {
+            undo::clear();
+            return Ok(());
+        }
+        let note: String = self.before.iter().map(|v| v.render()).collect();
+        undo::save(&note).map_err(|e| format!("cannot save the power settings: {e}"))
+    }
+
+    /// Changes one setting in the active plan, and first writes down how to undo it.
+    fn change(&mut self, setting: Setting, new: impl Fn(u32) -> u32) -> Result<(), String> {
+        let scheme = active_scheme()?;
+        if self.changed(setting).is_some_and(|b| b.scheme == scheme) {
+            return Ok(());
+        }
+        // First time, or the user picked another power plan: put the old one back first.
+        self.put_back(setting)?;
+        let before = Value::read(setting, scheme)?;
+        self.before.push(before);
+        self.save_note()?;
+        let result = Value { ac: new(before.ac), dc: new(before.dc), ..before }.write();
+        if result.is_err() {
+            // Refused, perhaps after the first half: undo that and forget about it.
+            let _ = before.write();
+            self.before.retain(|v| v.setting != setting);
+            self.save_note()?;
+        }
+        result
+    }
+
+    fn put_back(&mut self, setting: Setting) -> Result<(), String> {
+        if let Some(before) = self.changed(setting) {
+            before.write()?;
+            self.before.retain(|v| v.setting != setting);
+            self.save_note()?;
+        }
+        Ok(())
     }
 
     fn update_request(&self) {
         let mut flags = ES_CONTINUOUS;
-        if self.before.is_some() {
+        if self.changed(Setting::Lid).is_some() {
             flags |= ES_SYSTEM_REQUIRED;
         }
         if self.idle_blocked {
@@ -256,29 +338,24 @@ impl Platform for Native {
     }
 
     fn block_sleep(&mut self, block: bool) -> Result<(), String> {
-        if !block {
-            if let Some(before) = self.before {
-                before.write()?;
-                self.before = None;
-                undo::clear();
-                self.update_request();
-            }
-            return Ok(());
+        let had = self.changed(Setting::Lid);
+        if block {
+            self.change(Setting::Lid, |_| DO_NOTHING)?;
+        } else {
+            self.put_back(Setting::Lid)?;
         }
-        let scheme = active_scheme()?;
-        if self.before.is_some_and(|b| b.scheme == scheme) {
-            return Ok(());
+        if self.changed(Setting::Lid) != had {
+            self.update_request();
         }
-        // First time, or the user picked another power plan: put the old one back first.
-        if let Some(old) = self.before.take() {
-            old.write()?;
-        }
-        let before = Lid::read(scheme)?;
-        undo::save(&before.render()).map_err(|e| format!("cannot save the lid setting: {e}"))?;
-        self.before = Some(before);
-        Lid { ac: DO_NOTHING, dc: DO_NOTHING, ..before }.write()?;
-        self.update_request();
         Ok(())
+    }
+
+    fn save_power(&mut self, save: bool) -> Result<(), String> {
+        if save {
+            self.change(Setting::Speed, |speed| speed.min(COOL_SPEED))
+        } else {
+            self.put_back(Setting::Speed)
+        }
     }
 
     fn block_idle_lock(&mut self, block: bool) -> Result<(), String> {
@@ -312,9 +389,11 @@ mod tests {
 
     #[test]
     fn undo_note_round_trips() {
-        let lid = Lid { scheme: number(&GUID_LIDCLOSE_ACTION), ac: 1, dc: 2 };
+        let lid = Value { setting: Setting::Lid, scheme: number(&GUID_LIDCLOSE_ACTION), ac: 1, dc: 2 };
         assert_eq!(lid.scheme, 0x5ca83367_6e45_459f_a27b_476b1d01c936);
-        assert_eq!(Lid::parse(&lid.render()), Some(lid));
-        assert_eq!(Lid::parse("garbage"), None);
+        let speed = Value { setting: Setting::Speed, ac: 100, dc: 80, ..lid };
+        let note = lid.render() + &speed.render();
+        assert_eq!(note.lines().filter_map(Value::parse).collect::<Vec<_>>(), [lid, speed]);
+        assert_eq!(Value::parse("garbage"), None);
     }
 }

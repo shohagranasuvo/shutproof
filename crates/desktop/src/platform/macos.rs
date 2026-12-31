@@ -1,6 +1,6 @@
 //! macOS: `pmset disablesleep` is the only switch that also covers the lid.
 //! It needs root, so the first time we ask for the password once and add a rule
-//! that allows exactly two commands and nothing else.
+//! that allows the exact commands in [`ALLOWED`] and nothing else.
 
 use super::undo;
 use shutproof_core::{engine::Platform, policy::Power};
@@ -10,6 +10,16 @@ use std::{
 };
 
 const PMSET: &str = "/usr/bin/pmset";
+/// Everything we may ever run as root. `-a` is always, `-b` on battery, `-c` plugged in.
+const ALLOWED: [&str; 7] = [
+    "-a disablesleep 0",
+    "-a disablesleep 1",
+    "-a lowpowermode 1",
+    "-b lowpowermode 0",
+    "-b lowpowermode 1",
+    "-c lowpowermode 0",
+    "-c lowpowermode 1",
+];
 const RULE_FILE: &str = "/etc/sudoers.d/shutproof";
 const LID_EVERY: Duration = Duration::from_secs(1);
 const POWER_EVERY: Duration = Duration::from_secs(10);
@@ -27,9 +37,38 @@ fn output(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Runs one of the [`ALLOWED`] commands as root.
+fn pmset(command: &str) -> Result<(), String> {
+    let mut args = vec!["-n", PMSET];
+    args.extend(command.split(' '));
+    output("/usr/bin/sudo", &args).map(drop)
+}
+
 fn disable_sleep(on: bool) -> Result<(), String> {
-    let value = if on { "1" } else { "0" };
-    output("/usr/bin/sudo", &["-n", PMSET, "-a", "disablesleep", value]).map(drop)
+    pmset(if on { "-a disablesleep 1" } else { "-a disablesleep 0" })
+}
+
+/// Low Power Mode on battery and plugged in, from `pmset -g custom`. Macs without it say nothing.
+fn low_power(custom: &str) -> Vec<(char, bool)> {
+    let mut source = None;
+    let mut found = Vec::new();
+    for line in custom.lines() {
+        match line.trim() {
+            "Battery Power:" => source = Some('b'),
+            "AC Power:" => source = Some('c'),
+            other => {
+                if let (Some(s), Some(value)) = (source, other.strip_prefix("lowpowermode")) {
+                    found.push((s, value.trim() == "1"));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The commands that bring back what [`low_power`] found.
+fn put_back(modes: &[(char, bool)]) -> Vec<String> {
+    modes.iter().map(|(source, on)| format!("-{source} lowpowermode {}", u8::from(*on))).collect()
 }
 
 fn sleep_disabled(pmset: &str) -> bool {
@@ -48,13 +87,14 @@ fn parse_lid(ioreg: &str) -> bool {
     ioreg.lines().any(|l| l.contains("\"AppleClamshellState\"") && l.trim_end().ends_with("Yes"))
 }
 
-/// The whole rule: this user may turn this one setting on or off without a password.
+/// The whole rule: this user may run these commands without a password.
 fn rule(user: &str) -> Result<String, String> {
     let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     if user.is_empty() || !user.chars().all(safe) {
         return Err(format!("cannot set up for the user name '{user}'"));
     }
-    Ok(format!("{user} ALL=(root) NOPASSWD: {PMSET} -a disablesleep 0, {PMSET} -a disablesleep 1"))
+    let commands = ALLOWED.map(|c| format!("{PMSET} {c}")).join(", ");
+    Ok(format!("{user} ALL=(root) NOPASSWD: {commands}"))
 }
 
 fn setup_script(user: &str) -> Result<String, String> {
@@ -80,6 +120,8 @@ fn set_up() -> Result<(), String> {
 pub struct Native {
     started: Instant,
     blocking: bool,
+    /// How to undo Low Power Mode, while we have it on.
+    power_undo: Vec<String>,
     caffeinate: Option<Child>,
     lid: (Option<Instant>, bool),
     power: (Option<Instant>, Power),
@@ -95,6 +137,7 @@ impl Native {
         Self {
             started: Instant::now(),
             blocking: false,
+            power_undo: Vec::new(),
             caffeinate: None,
             lid: (None, false),
             power: (None, Power { on_ac: true, percent: None }),
@@ -105,13 +148,36 @@ impl Native {
         output("/usr/bin/sudo", &["-n", "-l", PMSET, "-a", "disablesleep", "1"]).is_err()
     }
 
-    /// Allows sleep again after a crash or a forced shutdown.
+    /// Puts the settings back after a crash or a forced shutdown.
     pub fn restore() -> Result<(), String> {
-        if undo::load().is_some() {
-            disable_sleep(false)?;
-            undo::clear();
-        }
+        let note = undo::load().unwrap_or_default();
+        // The note is a plain file, so only ever run what is on the list.
+        let commands = note.lines().filter(|l| ALLOWED.contains(l));
+        let results: Vec<_> = commands.map(pmset).collect();
+        results.into_iter().collect::<Result<(), _>>()?;
+        undo::clear();
         Ok(())
+    }
+
+    /// Writes down how to undo everything that we have changed now.
+    fn save_note(&self, blocking: bool) -> Result<(), String> {
+        let mut note = self.power_undo.clone();
+        if blocking {
+            note.push("-a disablesleep 0".into());
+        }
+        if note.is_empty() {
+            undo::clear();
+            return Ok(());
+        }
+        undo::save(&note.join("\n")).map_err(|e| format!("cannot save the power settings: {e}"))
+    }
+
+    /// Asks macOS itself whether Low Power Mode is on right now.
+    pub fn is_saving_power(&self) -> bool {
+        output(PMSET, &["-g", "custom"]).is_ok_and(|o| {
+            let modes = low_power(&o);
+            !modes.is_empty() && modes.iter().all(|(_, on)| *on)
+        })
     }
 
     /// Asks macOS itself whether sleep is switched off right now.
@@ -159,19 +225,36 @@ impl Platform for Native {
             if self.needs_setup() {
                 set_up()?;
             }
-            undo::save("disablesleep").map_err(|e| format!("cannot save the sleep setting: {e}"))?;
+            self.save_note(true)?;
             disable_sleep(true)?;
             if !self.is_blocking() {
                 disable_sleep(false)?;
-                undo::clear();
+                self.save_note(false)?;
                 return Err("This version of macOS did not accept the setting.".into());
             }
         } else {
             disable_sleep(false)?;
-            undo::clear();
+            self.save_note(false)?;
         }
         self.blocking = block;
         Ok(())
+    }
+
+    fn save_power(&mut self, save: bool) -> Result<(), String> {
+        if !save {
+            for command in &self.power_undo {
+                pmset(command)?;
+            }
+            self.power_undo.clear();
+            return self.save_note(self.blocking);
+        }
+        let modes = low_power(&output(PMSET, &["-g", "custom"])?);
+        if modes.is_empty() {
+            return Err("this Mac has no Low Power Mode".into());
+        }
+        self.power_undo = put_back(&modes);
+        self.save_note(self.blocking)?;
+        pmset("-a lowpowermode 1")
     }
 
     fn block_idle_lock(&mut self, block: bool) -> Result<(), String> {
@@ -233,9 +316,21 @@ mod tests {
     }
 
     #[test]
-    fn rule_allows_two_commands_and_rejects_odd_names() {
+    fn reads_low_power_mode_and_knows_how_to_undo_it() {
+        let custom = "Battery Power:\n sleep  1\n lowpowermode         1\nAC Power:\n lowpowermode         0\n sleep 1\n";
+        let modes = low_power(custom);
+        assert_eq!(modes, [('b', true), ('c', false)]);
+        let undo = put_back(&modes);
+        assert_eq!(undo, ["-b lowpowermode 1", "-c lowpowermode 0"]);
+        assert!(undo.iter().all(|c| ALLOWED.contains(&c.as_str())));
+        assert!(low_power("AC Power:\n sleep 1\n").is_empty());
+    }
+
+    #[test]
+    fn rule_allows_only_the_list_and_rejects_odd_names() {
         let text = rule("me").unwrap();
-        assert_eq!(text.matches(PMSET).count(), 2);
+        assert_eq!(text.matches(PMSET).count(), ALLOWED.len());
+        assert!(!text.contains('*'));
         for bad in ["", "a b", "x'; rm -rf /", "me\nroot", "%admin", "ALL,me"] {
             assert!(rule(bad).is_err(), "{bad:?}");
         }

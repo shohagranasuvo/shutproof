@@ -19,6 +19,12 @@ const POWER_OFF: i32 = 3;
 
 const SCREENSAVER: (&str, &str) = ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver");
 
+/// The new name first; older versions only know the second.
+const POWER_PROFILES: [(&str, &str); 2] = [
+    ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+];
+
 enum IdleLock {
     Gnome(u32),
     Freedesktop(u32),
@@ -32,6 +38,8 @@ pub struct Desktop {
     /// Closing this file descriptor releases the lock.
     sleep_lock: Option<OwnedFd>,
     idle_lock: Option<IdleLock>,
+    /// Which service lowered the power for us, and its receipt.
+    power_hold: Option<(usize, u32)>,
     started: Instant,
 }
 
@@ -44,6 +52,7 @@ impl Desktop {
             notification: 0,
             sleep_lock: None,
             idle_lock: None,
+            power_hold: None,
             started: Instant::now(),
         })
     }
@@ -115,6 +124,14 @@ impl Desktop {
         B: serde::Serialize + zbus::zvariant::DynamicType,
     {
         block_on(self.session.call_method(Some(name), path, Some(name), method, body))
+    }
+
+    fn profiles_call<B>(&self, service: usize, method: &str, body: &B) -> zbus::Result<zbus::Message>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        let (name, path) = POWER_PROFILES[service];
+        block_on(self.system.call_method(Some(name), path, Some(name), method, body))
     }
 
     fn lock_screen(&self) -> zbus::Result<()> {
@@ -222,6 +239,35 @@ impl Platform for Desktop {
 
     fn lid_opened(&mut self) {
         self.set_screen(true).unwrap_or_else(|e| eprintln!("cannot turn the screen on: {e}"));
+    }
+
+    /// A hold, not a change: it ends by itself if we crash or if the user picks
+    /// another power mode, and then the user's own mode is back.
+    fn save_power(&mut self, save: bool) -> zbus::Result<()> {
+        if let Some((service, receipt)) = self.power_hold.take()
+            && let Err(e) = self.profiles_call(service, "ReleaseProfile", &(receipt,))
+        {
+            // Happens when the user changed the power mode, which already ended it.
+            eprintln!("the power mode was already released: {e}");
+        }
+        if !save {
+            return Ok(());
+        }
+        let hold = ("power-saver", "The laptop is running hot", "io.github.shohagranasuvo.Shutproof");
+        let mut result = Ok(());
+        for service in 0..POWER_PROFILES.len() {
+            match self
+                .profiles_call(service, "HoldProfile", &hold)
+                .and_then(|reply| reply.body().deserialize::<u32>())
+            {
+                Ok(receipt) => {
+                    self.power_hold = Some((service, receipt));
+                    return Ok(());
+                }
+                Err(e) => result = Err(e),
+            }
+        }
+        result
     }
 
     // sleep_now stays empty: logind sees the closed lid and sleeps by itself

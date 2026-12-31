@@ -1,0 +1,12 @@
+enabled=false
+battery_limit=15
+skip_password=true
+cool=true
+heat_limit=85
+state=0
+heat=0
+memory=9800	16000
+temperature=58
+cpu=34
+battery=74
+on_ac=false

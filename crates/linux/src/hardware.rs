@@ -31,13 +31,3 @@ pub fn power() -> Power {
     }
     power
 }
-
-pub fn temperature() -> Option<i32> {
-    let cpu = entries("/sys/class/hwmon")
-        .find(|p| matches!(read(p.join("name")).as_deref(), Some("k10temp" | "coretemp")))?;
-    read(cpu.join("temp1_input"))?.parse::<i32>().ok().map(|milli| milli / 1000)
-}
-
-pub fn claude_sessions() -> u32 {
-    entries("/proc").filter(|p| read(p.join("comm")).as_deref() == Some("claude")).count() as u32
-}

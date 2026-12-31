@@ -69,6 +69,17 @@ jobs:
         if: always()
         with: { name: pictures-windows, path: "target/ui\npictures" }
 
+  windows-11:
+    needs: windows
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: files }
+      - name: Use it as a normal user on Windows 11
+        shell: pwsh
+        run: packaging/windows/test-user.ps1 -Program (Get-Item files/*-portable.exe).FullName
+
   macos:
     runs-on: macos-latest
     steps:
@@ -96,7 +107,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos]
+    needs: [linux, windows, windows-11, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -44,5 +44,8 @@ update-desktop-database "$(dirname "$desktop")" 2>/dev/null || true
 if [[ -e "$data/icons/hicolor/icon-theme.cache" ]]; then gtk-update-icon-cache -qtf "$data/icons/hicolor" || true; fi
 systemctl --user daemon-reload
 systemctl --user enable shutproof.service
-systemctl --user restart shutproof.service
+# If the lid is closed right now, the short gap of a restart would put the laptop to sleep.
+systemd-inhibit --what=sleep:handle-lid-switch --who=Shutproof --why="Updating" \
+  sh -c 'systemctl --user restart shutproof.service && sleep 3' ||
+  systemctl --user restart shutproof.service
 echo "Shutproof is installed and running. Open it from your apps."

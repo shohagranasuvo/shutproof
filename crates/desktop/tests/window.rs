@@ -4,8 +4,10 @@
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use shutproof_core::{
+    heat::Heat,
     policy::State,
-    snapshot::{LidSession, Snapshot},
+    settings::{Settings, Timer, now},
+    snapshot::{Snapshot, example},
 };
 use shutproof_desktop::{
     ui,
@@ -13,23 +15,26 @@ use shutproof_desktop::{
 };
 
 fn view(state: State) -> View {
-    View {
-        snapshot: Snapshot {
-            enabled: state != State::Off,
-            state,
-            battery: Some(if state == State::LowBattery { 12 } else { 74 }),
-            on_ac: false,
-            temperature: None,
-            claude_sessions: 3,
-            lid_closed: false,
-            battery_limit: 15,
-            skip_password: true,
-            last: Some(LidSession { seconds: 2520, slept: 0, battery_from: 79, battery_to: 71 }),
-        },
-        problem: None,
-        setup_note: None,
-        start_at_login: true,
+    let mut snapshot = Snapshot { state, ..example() };
+    snapshot.settings.enabled = state != State::Off;
+    if state == State::LowBattery {
+        snapshot.battery = Some(12);
     }
+    View { snapshot, problem: None, setup_note: None, start_at_login: true }
+}
+
+fn hot() -> View {
+    let mut v = view(State::On);
+    v.snapshot.heat = Heat::Eased;
+    v.snapshot.load.temperature = Some(91);
+    v.snapshot.load.cpu = Some(97);
+    v.snapshot.load.memory_used_mb = 15_100;
+    v.snapshot.settings.timer = Some(Timer { minutes: 120, ends: now() + 6121 });
+    v
+}
+
+fn quiet() -> View {
+    View { snapshot: Snapshot::from(Settings { enabled: false, ..Settings::default() }), ..view(State::Off) }
 }
 
 struct Page {
@@ -69,6 +74,8 @@ fn renders_every_state() {
         ("on-dark", view(State::On), Dark),
         ("off-light", view(State::Off), Light),
         ("low-battery-dark", view(State::LowBattery), Dark),
+        ("hot-dark", hot(), Dark),
+        ("quiet-light", quiet(), Light),
         (
             "first-run",
             View {
@@ -81,6 +88,8 @@ fn renders_every_state() {
     ] {
         save(&mut page(view, theme, ui::SIZE), name);
     }
+    save(&mut page(hot(), Dark, egui::vec2(1536.0, 900.0)), "full-screen");
+    save(&mut page(view(State::On), Light, egui::vec2(440.0, 1500.0)), "narrow");
     save(&mut page(view(State::On), Light, egui::vec2(340.0, 420.0)), "small");
 }
 
@@ -89,6 +98,11 @@ fn every_control_reports_the_right_change() {
     let mut harness = page(view(State::On), egui::Theme::Light, ui::SIZE);
     for (role, label, expected) in [
         (Role::Switch, "Stay Awake with Lid Closed", Action::Enabled(false)),
+        (Role::RadioButton, "Timer 2 h", Action::Timer(120)),
+        (Role::RadioButton, "No timer", Action::Timer(0)),
+        (Role::Switch, "Heat Protection", Action::Cool(false)),
+        (Role::Button, "Raise heat limit", Action::HeatLimit(90)),
+        (Role::Button, "Lower heat limit", Action::HeatLimit(80)),
         (Role::Switch, "Open without Password", Action::SkipPassword(false)),
         (Role::Button, "Raise battery limit", Action::BatteryLimit(20)),
         (Role::Button, "Lower battery limit", Action::BatteryLimit(10)),
@@ -111,13 +125,28 @@ fn works_with_the_keyboard_alone() {
 }
 
 #[test]
-fn battery_limit_stops_at_both_ends() {
-    for (limit, label) in [(5, "Lower battery limit"), (50, "Raise battery limit")] {
+fn limits_stop_at_both_ends() {
+    for (limit, label) in [
+        (5, "Lower battery limit"),
+        (50, "Raise battery limit"),
+        (70, "Lower heat limit"),
+        (95, "Raise heat limit"),
+    ] {
         let mut v = view(State::On);
-        v.snapshot.battery_limit = limit;
+        v.snapshot.settings.battery_limit = limit;
+        v.snapshot.settings.heat_limit = limit;
         let mut harness = page(v, egui::Theme::Light, ui::SIZE);
         harness.get_by_label(label).click();
         harness.run_steps(3);
         assert!(harness.state().actions.is_empty(), "{label} at {limit}");
     }
+}
+
+#[test]
+fn every_ai_tool_and_model_is_named() {
+    let harness = page(view(State::On), egui::Theme::Light, ui::SIZE);
+    for text in ["Claude Code", "Codex", "Cursor", "Ollama", "3 sessions"] {
+        harness.get_by_label(text);
+    }
+    harness.get_by_label_contains("qwen3:8b");
 }

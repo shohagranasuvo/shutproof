@@ -31,12 +31,14 @@ Architecture: amd64
 Maintainer: Shohag Rana <94190576+shohagranasuvo@users.noreply.github.com>
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
 Depends: libc6 (>= 2.39), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), systemd
+Recommends: power-profiles-daemon
 Section: utils
 Priority: optional
 Homepage: https://github.com/shohagranasuvo/shutproof
 Description: Keep your laptop working with the lid closed
  Shut the lid and your terminals, builds, downloads and AI agents such as
- Claude Code keep running. Lets the laptop sleep when the battery gets low.
+ Claude Code keep running. Shows every AI tool that is running, has a timer,
+ lowers the power when the laptop gets hot and lets it sleep on low battery.
 CONTROL
 cat > "$deb/DEBIAN/postinst" <<'POST'
 #!/bin/sh

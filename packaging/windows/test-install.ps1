@@ -4,9 +4,11 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force pictures | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
-function Lid {
-  # The two "Current ... Power Setting Index" lines: plugged in, on battery.
-  $text = powercfg /qh SCHEME_CURRENT SUB_BUTTONS LIDACTION
+# The two "Current ... Power Setting Index" lines: plugged in, on battery.
+function Lid { Setting SUB_BUTTONS LIDACTION }
+function Speed { Setting SUB_PROCESSOR PROCTHROTTLEMAX }
+function Setting($group, $name) {
+  $text = powercfg /qh SCHEME_CURRENT $group $name
   (($text | Select-String '0x[0-9a-f]{8}$').Matches.Value | Select-Object -Last 2) -join ' '
 }
 function Check($name, $got, $want) {
@@ -36,6 +38,7 @@ powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 2
 powercfg /setactive SCHEME_CURRENT
 $before = Lid
+$speed = Speed
 Check 'test starts with sleep and hibernate' $before '0x00000001 0x00000002'
 
 $setup = Start-Process "dist\Shutproof-$Version-windows-x64-setup.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
@@ -46,6 +49,8 @@ $test = Start-Process $exe '--self-test' -Wait -PassThru -NoNewWindow -RedirectS
 Get-Content self.txt, self-err.txt
 Check 'self-test' $test.ExitCode 0
 Check 'self-test leaves the lid setting alone' (Lid) $before
+Check 'it can lower the power' ([bool](Select-String 'lower power: works' self.txt)) $true
+Check 'self-test leaves the processor speed alone' (Speed) $speed
 
 Start-Process $exe
 Start-Sleep 8
@@ -85,24 +90,3 @@ Check 'uninstall puts the lid setting back' (Lid) $before
 Check 'uninstall removes the program' (Test-Path $exe) $false
 $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Shutproof
 Check 'uninstall removes start at login' ([string]::IsNullOrEmpty($run)) $true
-
-# The same self-test as a normal user, to prove that no administrator is needed.
-$word = 'T' + [guid]::NewGuid().ToString('N').Substring(0, 20) + '!9'
-$secret = ConvertTo-SecureString $word -AsPlainText -Force
-New-LocalUser plain -Password $secret | Out-Null
-Add-LocalGroupMember Users plain
-$dir = 'C:\plain'; New-Item -ItemType Directory -Force $dir | Out-Null
-Copy-Item dist\Shutproof.exe $dir; icacls $dir /grant 'plain:(OI)(CI)F' | Out-Null
-$login = New-Object pscredential "$env:COMPUTERNAME\plain", $secret
-# Started this way, a program inherits our APPDATA, which is another user's folder. A real login sets its own.
-Set-Content "$dir\run.cmd" @'
-@echo off
-whoami
-echo inherited %APPDATA%
-net session >nul 2>&1 && echo is an administrator && exit /b 9
-set APPDATA=C:\plain\data
-C:\plain\Shutproof.exe --self-test
-'@
-$test = Start-Process "$env:SystemRoot\System32\cmd.exe" "/c $dir\run.cmd" -Credential $login -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru -RedirectStandardOutput "$dir\out.txt" -RedirectStandardError "$dir\err.txt"
-Get-Content "$dir\out.txt", "$dir\err.txt"
-Check 'works without administrator rights' $test.ExitCode 0

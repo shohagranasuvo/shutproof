@@ -2,7 +2,7 @@
 
 use crate::names::{IFACE, NAME, PATH};
 use gtk::{gio, glib, glib::variant::ToVariant};
-use shutproof_core::snapshot::{Snapshot, Wire};
+use shutproof_core::snapshot::Snapshot;
 
 const SERVICE: &str = "shutproof.service";
 
@@ -24,19 +24,13 @@ async fn call(method: &str, args: Option<glib::Variant>) -> Result<glib::Variant
 }
 
 pub async fn snapshot() -> Option<Snapshot> {
-    call("Snapshot", None).await.ok()?.get::<Wire>().map(Snapshot::from)
+    let (text,) = call("Snapshot", None).await.ok()?.get::<(String,)>()?;
+    Some(Snapshot::parse(&text))
 }
 
-pub async fn set_enabled(on: bool) -> Result<(), glib::Error> {
-    call("SetEnabled", Some((on,).to_variant())).await.map(drop)
-}
-
-pub async fn set_skip_password(on: bool) -> Result<(), glib::Error> {
-    call("SetSkipPassword", Some((on,).to_variant())).await.map(drop)
-}
-
-pub async fn set_battery_limit(percent: u8) -> Result<(), glib::Error> {
-    call("SetBatteryLimit", Some((percent,).to_variant())).await.map(drop)
+/// Asks for one change, such as `SetEnabled` with `true`.
+pub async fn set(method: &'static str, value: impl ToVariant) -> Result<(), glib::Error> {
+    call(method, Some((value,).to_variant())).await.map(drop)
 }
 
 pub async fn start_service() -> Result<(), glib::Error> {

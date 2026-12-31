@@ -12,16 +12,17 @@ use ksni::blocking::TrayMethods;
 use names::{IFACE, NAME, PATH};
 use shutproof_core::{
     engine::Engine,
+    heat::{Heat, MemoryWatch},
     policy::State,
-    settings::Settings,
-    snapshot::{Snapshot, Wire},
+    settings::{self, Settings},
+    snapshot::Snapshot,
     text,
 };
 use std::{
     error::Error,
     process::{Command, ExitCode},
     sync::mpsc::{RecvTimeoutError, channel},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zbus::{Connection, block_on};
 
@@ -31,6 +32,7 @@ const HELP: &str = "\
 Shutproof: keep this laptop working with the lid closed
 
   shutproof on|off|toggle   change the switch
+  shutproof for 2h          stay awake for this long (30m, 2h, 1h30m)
   shutproof status          show what it is doing
   shutproof daemon          run in the foreground (systemd uses this)";
 
@@ -43,6 +45,7 @@ fn main() -> ExitCode {
         "on" => set(true),
         "off" => set(false),
         "toggle" => toggle(),
+        "for" => stay_for(&std::env::args().nth(2).unwrap_or_default()),
         "status" => status(),
         "version" | "-V" | "--version" => {
             println!("shutproof {}", env!("CARGO_PKG_VERSION"));
@@ -88,11 +91,40 @@ fn toggle() -> Result<()> {
     Ok(())
 }
 
+/// Reads `30m`, `2h` or `1h30m`. A plain number means hours.
+fn minutes(text: &str) -> Option<u32> {
+    let (hours, rest) = match text.split_once('h') {
+        Some((h, rest)) => (h.parse().ok()?, rest),
+        None if text.ends_with('m') => (0, text),
+        None => (text.parse().ok()?, ""),
+    };
+    let rest = if rest.is_empty() { 0 } else { rest.strip_suffix('m')?.parse().ok()? };
+    let total = u32::checked_mul(hours, 60)?.checked_add(rest)?;
+    (1..=7 * 24 * 60).contains(&total).then_some(total)
+}
+
+fn stay_for(text: &str) -> Result<()> {
+    let minutes = minutes(text).ok_or("say how long, up to 7 days: shutproof for 2h")?;
+    call("SetTimer", &(minutes,))?;
+    println!("on for {}", text::duration(u64::from(minutes) * 60));
+    Ok(())
+}
+
 fn status() -> Result<()> {
-    let wire: Wire = call("Snapshot", &())?.body().deserialize()?;
-    let s = Snapshot::from(wire);
-    println!("{}. {}", text::headline(s.state), text::detail(s.state, s.battery_limit));
-    println!("Claude Code: {}", text::claude(s.claude_sessions));
+    let answer: String = call("Snapshot", &())?.body().deserialize()?;
+    let s = Snapshot::parse(&answer);
+    println!("{}. {}", text::headline(s.state), text::detail(&s));
+    println!("Timer: {}", text::timer(&s, settings::now()));
+    if s.ai.is_empty() {
+        println!("AI tools: {}", text::NO_AI);
+    }
+    for tool in &s.ai {
+        println!("{}: {}. {}", tool.name, text::ai_value(tool), text::ai_note(tool));
+    }
+    println!("Temperature: {}. {}", text::temperature(s.load.temperature), text::cooling(&s));
+    println!("Processor: {}", text::percent(s.load.cpu));
+    println!("Graphics: {}", text::percent(s.load.gpu));
+    println!("Memory: {}, {}", text::memory(&s.load), text::memory_note(&s.load));
     println!("Battery: {}", text::battery(&s));
     println!("Last time: {}", text::last_session(s.last));
     Ok(())
@@ -148,8 +180,15 @@ fn daemon() -> Result<()> {
         .inspect_err(|e| eprintln!("no tray icon: {e}"))
         .ok();
 
+    let started = Instant::now();
+    let mut memory = MemoryWatch::default();
+    let mut heat = Heat::Normal;
     let mut first = true;
     loop {
+        if control.lock().settings.timer_ended(settings::now()) {
+            println!("the timer ended");
+            engine.platform.notify("The timer ended", "Closing the lid will sleep again.");
+        }
         let wanted = control.lock().settings;
         if wanted != settings {
             settings = wanted;
@@ -158,19 +197,39 @@ fn daemon() -> Result<()> {
             }
         }
 
+        let load = control.load();
         // An error here ends the program; systemd starts it again a few seconds later.
-        let step = engine.step(&settings)?;
+        let step = engine.step(&settings, &load, started.elapsed())?;
+        {
+            let mut shared = control.lock();
+            shared.state = step.state;
+            shared.heat = step.heat;
+        }
         if first || step.state != step.previous {
-            control.lock().state = step.state;
             println!("{}", text::headline(step.state));
             if let Some(tray) = &tray {
                 tray.update(|t| t.state = step.state);
             }
             // The switch gives its own feedback; only speak up for automatic changes.
             if !first && (step.state == State::LowBattery || step.previous == State::LowBattery) {
-                let detail = text::detail(step.state, settings.battery_limit);
-                engine.platform.notify(text::headline(step.state), &detail);
+                let s = Snapshot { state: step.state, ..Snapshot::from(settings) };
+                engine.platform.notify(text::headline(step.state), &text::detail(&s));
             }
+        }
+        if step.heat != heat {
+            heat = step.heat;
+            println!("heat: {heat:?} at {}", text::temperature(load.temperature));
+            if heat != Heat::Normal {
+                let s = Snapshot { state: step.state, heat, ..Snapshot::from(settings) };
+                engine.platform.notify("Your laptop is running hot", &text::cooling(&s));
+            }
+        }
+        if memory.should_warn(load.memory_percent(), started.elapsed()) {
+            println!("memory is almost full: {}", text::memory_note(&load));
+            engine.platform.notify(
+                "Memory is almost full",
+                "Close something you do not need, or the system may close an app for you.",
+            );
         }
         if step.finished.is_some() {
             println!("{}", text::last_session(step.finished));
@@ -185,4 +244,19 @@ fn daemon() -> Result<()> {
     }
     engine.stop()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::minutes;
+
+    #[test]
+    fn reads_how_long() {
+        for (text, wanted) in [("2h", 120), ("30m", 30), ("1h30m", 90), ("3", 180), ("168h", 10080)] {
+            assert_eq!(minutes(text), Some(wanted), "{text}");
+        }
+        for text in ["", "h", "m", "0", "-1", "2x", "1h30", "169h", "99999999999h"] {
+            assert_eq!(minutes(text), None, "{text}");
+        }
+    }
 }
